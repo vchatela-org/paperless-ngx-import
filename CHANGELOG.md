@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.22](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.21...v1.3.22) (2026-12-01)
+
+
+### Dependencies
+
+* bump charset-normalizer from 3.5.2 to 3.5.3 ([#49](https://github.com/vchatela-org/paperless-ngx-import/issues/49)) ([dbc9bf1](https://github.com/vchatela-org/paperless-ngx-import/commit/dbc9bf1c635f22b393710ed55f1ca942343e6bf7))
+
 ## [1.3.21](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.20...v1.3.21) (2026-11-23)
 
 
