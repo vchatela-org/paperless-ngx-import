@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.23](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.22...v1.3.23) (2026-12-08)
+
+
+### Dependencies
+
+* bump idna from 3.20 to 3.21 ([#51](https://github.com/vchatela-org/paperless-ngx-import/issues/51)) ([7954e34](https://github.com/vchatela-org/paperless-ngx-import/commit/7954e3419812df111bcac1c45384a1ca95524a1c))
+
 ## [1.3.22](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.21...v1.3.22) (2026-12-01)
 
 
