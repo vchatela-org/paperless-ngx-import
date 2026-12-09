@@ -1,6 +1,9 @@
 services:
   paperless-import:
-    # Build locally or use your own registry image
+    # Build locally or use your own registry image.
+    # registry.example.com is an EXAMPLE placeholder, not a real registry:
+    # replace it with your own image and pin it to a release tag plus digest
+    # (name:1.2.3@sha256:...) rather than :latest.
     # build: .
     image: registry.example.com/paperless-ngx-import/paperless-import:latest
     container_name: paperless-import
