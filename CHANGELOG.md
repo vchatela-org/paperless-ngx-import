@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.24](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.23...v1.3.24) (2026-12-14)
+
+
+### Dependencies
+
+* bump idna from 3.21 to 3.22 ([#58](https://github.com/vchatela-org/paperless-ngx-import/issues/58)) ([8b45b58](https://github.com/vchatela-org/paperless-ngx-import/commit/8b45b584644366f644d523adae68a63c8870f52b))
+* bump python from 3.15.2-alpine to 3.15.3-alpine ([#54](https://github.com/vchatela-org/paperless-ngx-import/issues/54)) ([211f4c7](https://github.com/vchatela-org/paperless-ngx-import/commit/211f4c7dc10857b79ed97df381ded9c0c1e69b1b))
+
 ## [1.3.23](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.22...v1.3.23) (2026-12-08)
 
 
