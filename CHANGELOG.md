@@ -1,5 +1,13 @@
 # Changelog
 
+## [1.3.25](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.24...v1.3.25) (2026-12-22)
+
+
+### Dependencies
+
+* bump python from `f45f653` to `13776e2` ([#60](https://github.com/vchatela-org/paperless-ngx-import/issues/60)) ([f3610dd](https://github.com/vchatela-org/paperless-ngx-import/commit/f3610dd43f642e454ddb62263fa703fec46f20f8))
+* bump urllib3 from 2.8.0 to 2.8.1 ([#66](https://github.com/vchatela-org/paperless-ngx-import/issues/66)) ([ba42e31](https://github.com/vchatela-org/paperless-ngx-import/commit/ba42e3108e1ee4cf170fda9b2b5c1204e186e631))
+
 ## [1.3.24](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.23...v1.3.24) (2026-12-14)
 
 
