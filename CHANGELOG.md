@@ -1,5 +1,12 @@
 # Changelog
 
+## [1.3.26](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.25...v1.3.26) (2026-12-25)
+
+
+### Bug Fixes
+
+* offer a file again when Paperless accepted it but failed to consume it ([#68](https://github.com/vchatela-org/paperless-ngx-import/issues/68)) ([16c79c4](https://github.com/vchatela-org/paperless-ngx-import/commit/16c79c4f7e55f3c5fb8a071e5cea8ac68e3e3e24))
+
 ## [1.3.25](https://github.com/vchatela-org/paperless-ngx-import/compare/v1.3.24...v1.3.25) (2026-12-22)
 
 
