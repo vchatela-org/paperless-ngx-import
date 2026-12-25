@@ -39,6 +39,9 @@ UPLOAD_TIMEOUT = 300
 # Task states that represent work Paperless has accepted but not yet retired.
 # Backpressure counts these; anything else is terminal.
 QUEUE_ACTIVE_STATUSES = ("PENDING", "STARTED")
+# A task lost with its broker or worker stays "pending" or "started" for ever.
+# Older ones are not a queue, and counting them would end up blocking every run.
+QUEUE_TASK_MAX_AGE = datetime.timedelta(days=1)
 # Uploads of one file that Paperless may fail to consume before we stop trying.
 MAX_CONSUME_ATTEMPTS = 3
 # Statuses that mean "come back later" rather than "this request is wrong".
@@ -718,10 +721,11 @@ class ImportState:
         return len(unaudited)
 
     def _reindex(self):
+        # A "failed" copy must not hide another path that was uploaded since.
         self.by_checksum = {
             entry["checksum"]: path
             for path, entry in self.entries.items()
-            if isinstance(entry, dict) and entry.get("checksum")
+            if isinstance(entry, dict) and entry.get("checksum") and entry.get("status") != "failed"
         }
 
     def lookup(self, file_path, size, mtime):
@@ -1196,15 +1200,18 @@ def note_tasks_denied(response):
 
 
 def request_tasks_in_state(status):
-    """GET /tasks/ filtered on one state, in the spelling this server accepts."""
+    """GET the recent /tasks/ in one state, in the spelling this server accepts."""
     global task_status_spelling
 
-    response = api_request("GET", "/tasks/", params={"status": task_status_spelling(status)})
+    oldest = datetime.datetime.now(datetime.timezone.utc) - QUEUE_TASK_MAX_AGE
+    # Servers that do not know the date filter ignore it.
+    params = {"date_created_after": oldest.isoformat(timespec="seconds")}
+    response = api_request("GET", "/tasks/", params={**params, "status": task_status_spelling(status)})
     if response is None or response.status_code != 400:
         return response
 
     other = str.upper if task_status_spelling is str.lower else str.lower
-    retried = api_request("GET", "/tasks/", params={"status": other(status)})
+    retried = api_request("GET", "/tasks/", params={**params, "status": other(status)})
     if retried is not None and retried.status_code == 200:
         task_status_spelling = other
         return retried

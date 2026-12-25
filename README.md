@@ -66,7 +66,7 @@ Defaults are tuned for a small homelab (a handful of nodes, a few cores each).
 | --- | --- | --- |
 | `MAX_UPLOADS_PER_RUN` | `200` | Hard cap on submissions per run. `0` disables the cap. |
 | `UPLOAD_DELAY_SECONDS` | `5` | Pause between submissions. |
-| `QUEUE_DEPTH_LIMIT` | `25` | Pause uploads while Paperless has more than this many `PENDING`+`STARTED` tasks. Requires read access to `/api/tasks/`. |
+| `QUEUE_DEPTH_LIMIT` | `25` | Pause uploads while Paperless has more than this many `PENDING`+`STARTED` tasks from the last 24 hours. Requires read access to `/api/tasks/`. |
 | `QUEUE_POLL_INTERVAL` | `15` | Seconds between queue re-polls while paused. |
 | `QUEUE_DRAIN_TIMEOUT` | `1800` | Give up waiting for the queue after this long and end the run cleanly. |
 | `MAX_CONSECUTIVE_FAILURES` | `10` | Circuit breaker: abort after this many consecutive failed API calls. |

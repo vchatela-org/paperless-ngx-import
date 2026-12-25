@@ -5,6 +5,8 @@ restarted in between, the consume task failed on a temporary file that was gone,
 while the state file said "submitted" and hid the file from every later run.
 """
 
+import datetime
+
 import pytest
 from conftest import FakeResponse
 
@@ -109,3 +111,39 @@ def test_queue_depth_is_read_in_either_spelling(importer, monkeypatch, spelling)
     monkeypatch.setattr(importer, "api_request", tasks)
 
     assert importer.get_queue_depth() == 5
+
+
+def test_a_copy_waiting_its_turn_does_not_hide_the_one_uploaded_again(importer, monkeypatch, state):
+    """Two paths, same bytes, failed task: only one copy is offered again.
+
+    The other keeps its "failed" entry. Once the state is reloaded it must not
+    be the one its checksum leads to, or the second copy is uploaded as well.
+    """
+    copy = "/mnt/documents/House/quote (1).pdf"
+    state.record(copy, 10, 1000.0, CHECKSUM, "submitted", verified_by="state-checksum")
+    confirm(importer, monkeypatch, state, tasks=[{"task_id": "t1", "status": "failure", "result_data": GONE}])
+    state.record(PATH, 10, 1000.0, CHECKSUM, "submitted", task_id="t2", verified_by="uploaded")
+    state.save(force=True)
+
+    reloaded = importer.ImportState(state.path)
+    reloaded.load()
+    assert reloaded.lookup(copy, 10, 1000.0) is None
+    assert reloaded.lookup_checksum(CHECKSUM)["task_id"] == "t2"
+
+
+def test_tasks_that_died_long_ago_do_not_count_as_queue(importer, monkeypatch):
+    """A lost broker leaves "pending" rows for ever; they must not stop every later run."""
+    asked = []
+
+    def tasks(method, path, params):
+        asked.append(params)
+        return FakeResponse(200, {"count": 0, "results": []})
+
+    monkeypatch.setattr(importer, "tasks_endpoint_denied", None)
+    monkeypatch.setattr(importer, "api_request", tasks)
+    importer.get_queue_depth()
+
+    now = datetime.datetime.now(datetime.timezone.utc)
+    for params in asked:
+        age = now - datetime.datetime.fromisoformat(params["date_created_after"])
+        assert datetime.timedelta(hours=23) < age < datetime.timedelta(hours=25)
