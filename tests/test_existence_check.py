@@ -118,19 +118,45 @@ def test_a_checksum_hit_is_reported_with_the_matching_document(importer, monkeyp
     assert existing["id"] == 12
 
 
-@pytest.mark.parametrize(
-    "response",
-    [None, FakeResponse(500, text="upstream exploded"), FakeResponse(403, text="denied")],
-    ids=["no-response", "server-error", "forbidden"],
-)
-def test_a_failed_lookup_offers_the_document_rather_than_skipping_it(
-    importer, monkeypatch, tmp_path, response
-):
-    """Paperless rejects a redundant upload; a wrong "exists" is durable and silent."""
+def test_a_refused_lookup_offers_the_document_rather_than_skipping_it(importer, monkeypatch, tmp_path):
+    """Waiting would not change a 403, and a wrong "exists" is durable and silent."""
     doc = write_file(tmp_path / "invoice.pdf", b"content")
-    monkeypatch.setattr(importer, "api_request", lambda *a, **kw: response)
+    monkeypatch.setattr(importer, "api_request", lambda *a, **kw: FakeResponse(403, text="denied"))
 
     assert importer.find_existing_document(str(doc), sha256(b"content")) is None
+
+
+@pytest.mark.parametrize(
+    "response", [None, FakeResponse(500, text="upstream exploded")], ids=["no-response", "server-error"]
+)
+def test_a_lookup_that_fails_for_now_leaves_the_file_for_the_next_run(
+    importer, monkeypatch, tmp_path, counters, response
+):
+    """Paperless consumes duplicates by default, so an unchecked upload can make one."""
+    doc = write_file(tmp_path / "invoice.pdf", b"content")
+    monkeypatch.setattr(importer, "api_request", lambda *a, **kw: response)
+    state = importer.ImportState(str(tmp_path / "state.json"))
+
+    candidates = importer.select_candidates(
+        [(str(doc), doc.stat().st_size, doc.stat().st_mtime)], state, counters
+    )
+
+    assert candidates == []
+    assert state.entries == {}
+    assert counters["deferred"] == 1
+
+
+def test_two_copies_in_one_run_are_uploaded_once(importer, monkeypatch, tmp_path, counters):
+    copies = [write_file(tmp_path / folder / "invoice.pdf", b"same bytes") for folder in ("a", "b")]
+    monkeypatch.setattr(importer, "api_request", FakePaperless())
+    state = importer.ImportState(str(tmp_path / "state.json"))
+
+    candidates = importer.select_candidates(
+        [(str(p), p.stat().st_size, p.stat().st_mtime) for p in copies], state, counters
+    )
+
+    assert [c[0] for c in candidates] == [str(copies[0])]
+    assert counters["deferred"] == 1
 
 
 def test_an_unhashable_file_is_offered_without_any_lookup(importer, monkeypatch, tmp_path):

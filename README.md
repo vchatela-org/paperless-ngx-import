@@ -196,13 +196,28 @@ is written to the state file and short-circuits every later run before any API
 call, each false positive hid a document permanently while the run reported
 success. It has been removed.
 
-If the lookup itself fails — HTTP error, unreachable API, unhashable file — the
-document is **offered anyway**. That asymmetry is deliberate: a redundant upload
-is rejected by Paperless's own duplicate detection and recorded as `rejected`,
-whereas a wrong `exists` is durable, silent and self-perpetuating.
+If the lookup fails for the moment (no answer, `429`, `5xx`), the document is
+**left for the next run**: current Paperless versions consume duplicates unless
+`PAPERLESS_CONSUMER_DELETE_DUPLICATES` is set, so an unchecked upload can create
+a second copy. For the same reason, only one of several identical new files is
+uploaded per run. If the lookup is refused for good (`403`) or the file cannot be
+hashed, the document is **offered anyway**: a wrong `exists` is durable, silent
+and self-perpetuating.
 
 Every skip records `verified_by`, so the state file says how each verdict was
-reached: `api-checksum`, `state-checksum`, `api-rejected` or `uploaded`.
+reached: `api-checksum`, `state-checksum`, `api-rejected`, `uploaded` or
+`task-result`.
+
+### Confirming uploads
+
+Paperless answers an upload *before* it consumes the file, so an accepted upload
+is not a document yet. Each run first checks the uploads of earlier runs
+(`submitted` in the state file): once Paperless holds the checksum, or the consume
+task succeeded, the entry becomes `exists`. If the task **failed**, for example
+because Paperless restarted in between, the file is offered again, up to three
+times; then it is recorded as `rejected` with an error in the log. A document
+that is missing without a failed task is left alone, since it may have been
+deleted on purpose. This needs a token that may read `/api/tasks/`.
 
 ### Tag ordering
 
@@ -258,7 +273,8 @@ Do this in Paperless first, then flip the variable:
 ### Local state
 
 `STATE_FILE` is a JSON map on the logs volume recording each file's path, size,
-mtime, SHA256, outcome (`submitted`, `exists` or `rejected`) and `verified_by`.
+mtime, SHA256, outcome (`submitted`, `exists`, `failed` or `rejected`) and
+`verified_by`.
 It is written atomically, and flushed immediately after every submission so an
 interrupted or capped run resumes exactly where it stopped.
 
@@ -273,8 +289,8 @@ interrupted or capped run resumes exactly where it stopped.
 
 Submission is **at-least-once**. If the job is killed in the narrow window
 between Paperless accepting a document and the state file being flushed, that
-one document is offered again on the next run; Paperless's own checksum
-deduplication rejects it during consumption.
+one document is offered again on the next run, where the checksum lookup finds it
+if it has been consumed by then.
 
 #### Upgrading a pre-v1.3.4 state file
 
