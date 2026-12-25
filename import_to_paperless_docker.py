@@ -39,6 +39,11 @@ UPLOAD_TIMEOUT = 300
 # Task states that represent work Paperless has accepted but not yet retired.
 # Backpressure counts these; anything else is terminal.
 QUEUE_ACTIVE_STATUSES = ("PENDING", "STARTED")
+# A task lost with its broker or worker stays "pending" or "started" for ever.
+# Older ones are not a queue, and counting them would end up blocking every run.
+QUEUE_TASK_MAX_AGE = datetime.timedelta(days=1)
+# Uploads of one file that Paperless may fail to consume before we stop trying.
+MAX_CONSUME_ATTEMPTS = 3
 # Statuses that mean "come back later" rather than "this request is wrong".
 RETRYABLE_STATUSES = (429, 502, 503, 504)
 
@@ -216,6 +221,9 @@ submitted_tasks = {}
 # backpressure off for the rest of the run instead of re-asking per upload.
 tasks_endpoint_denied = None
 queue_depth_warned = False
+# Paperless 2.x spells task states in upper case, later versions in lower case,
+# and each answers 400 to the other's spelling. Settled by the first answer.
+task_status_spelling = str.lower
 
 # ----------------------------
 # Logging Configuration
@@ -713,16 +721,17 @@ class ImportState:
         return len(unaudited)
 
     def _reindex(self):
+        # A "failed" copy must not hide another path that was uploaded since.
         self.by_checksum = {
             entry["checksum"]: path
             for path, entry in self.entries.items()
-            if isinstance(entry, dict) and entry.get("checksum")
+            if isinstance(entry, dict) and entry.get("checksum") and entry.get("status") != "failed"
         }
 
     def lookup(self, file_path, size, mtime):
         """Return the recorded entry if this exact file was already handled."""
         entry = self.entries.get(file_path)
-        if not isinstance(entry, dict):
+        if not isinstance(entry, dict) or entry.get("status") == "failed":
             return None
         if entry.get("size") != size:
             return None
@@ -735,9 +744,10 @@ class ImportState:
     def lookup_checksum(self, checksum):
         """Return the path this checksum was recorded under, if any."""
         path = self.by_checksum.get(checksum)
-        if path is None:
+        entry = self.entries.get(path) if path is not None else None
+        if entry is None or entry.get("status") == "failed":
             return None
-        return self.entries.get(path)
+        return entry
 
     def record(self, file_path, size, mtime, checksum, status, task_id=None,
                verified_by=None, document_id=None):
@@ -760,6 +770,14 @@ class ImportState:
             entry["verified_by"] = verified_by
         if document_id is not None:
             entry["document_id"] = document_id
+        previous = self.entries.get(file_path)
+        if (
+            status == "submitted"
+            and isinstance(previous, dict)
+            and previous.get("status") == "failed"
+            and previous.get("checksum") == checksum
+        ):
+            entry["attempts"] = previous.get("attempts", 1) + 1
         self.entries[file_path] = entry
         if checksum:
             self.by_checksum[checksum] = file_path
@@ -845,6 +863,33 @@ def calculate_file_checksum(file_path):
 # ----------------------------
 # Function to Check if Document Already Exists
 # ----------------------------
+class LookupUnavailable(RuntimeError):
+    """Paperless could not say, this time, whether it holds a document."""
+
+
+def document_by_checksum(checksum):
+    """The Paperless document holding these bytes, or ``None``.
+
+    Raises ``LookupUnavailable`` when the answer may well be there next time.
+    """
+    response = api_request(
+        "GET", "/documents/", params={"checksum__iexact": checksum, "page_size": 1}
+    )
+    if response is None or response.status_code == 429 or response.status_code >= 500:
+        raise LookupUnavailable(summarize_body(response))
+    if response.status_code != 200:
+        log_message(
+            f"Error checking document by checksum: HTTP {response.status_code} — "
+            f"{summarize_body(response)}",
+            "WARNING",
+        )
+        return None
+
+    data = response_json(response) or {}
+    results = data.get("results") or []
+    return results[0] if data.get("count", 0) > 0 and results else None
+
+
 def find_existing_document(file_path, checksum):
     """Return the Paperless document already holding these exact bytes, if any.
 
@@ -856,44 +901,28 @@ def find_existing_document(file_path, checksum):
     is written to the state file and short-circuits every later run, each one
     was hidden permanently while the run reported success.
 
-    ``None`` — "go ahead and offer it" — is also the answer when the lookup
-    itself fails. That asymmetry is deliberate: a redundant upload is rejected
-    by Paperless as a duplicate and recorded as such, whereas a wrong "exists"
-    is durable and silent.
+    ``None`` — "go ahead and offer it" — is also the answer when Paperless
+    refuses the lookup for good (a token that may not read documents): a wrong
+    "exists" is durable and silent. A lookup that fails for the moment raises
+    ``LookupUnavailable`` instead, because a redundant upload is not harmless:
+    current Paperless versions consume duplicates unless told otherwise.
     """
     filename = os.path.basename(file_path)
 
     if not checksum:
         log_message(
-            f"Could not calculate checksum for {filename}; offering it to Paperless, "
-            "which will reject it if it is a duplicate",
+            f"Could not calculate checksum for {filename}; offering it to Paperless",
             "WARNING",
         )
         return None
 
-    response = api_request(
-        "GET", "/documents/", params={"checksum__iexact": checksum, "page_size": 1}
-    )
-    if response is None or response.status_code != 200:
-        if response is not None:
-            log_message(
-                f"Error checking document by checksum: HTTP {response.status_code} — "
-                f"{summarize_body(response)}",
-                "WARNING",
-            )
-        return None
-
-    data = response_json(response) or {}
-    results = data.get("results") or []
-    if data.get("count", 0) > 0 and results:
-        existing_doc = results[0]
+    existing_doc = document_by_checksum(checksum)
+    if existing_doc is not None:
         log_message(
             f"Document already exists (checksum match): {filename} -> "
             f"'{existing_doc.get('title', 'Unknown')}' (#{existing_doc.get('id', '?')})"
         )
-        return existing_doc
-
-    return None
+    return existing_doc
 
 # ----------------------------
 # Retrieve Existing Tags from Paperless
@@ -1170,6 +1199,25 @@ def note_tasks_denied(response):
     return True
 
 
+def request_tasks_in_state(status):
+    """GET the recent /tasks/ in one state, in the spelling this server accepts."""
+    global task_status_spelling
+
+    oldest = datetime.datetime.now(datetime.timezone.utc) - QUEUE_TASK_MAX_AGE
+    # Servers that do not know the date filter ignore it.
+    params = {"date_created_after": oldest.isoformat(timespec="seconds")}
+    response = api_request("GET", "/tasks/", params={**params, "status": task_status_spelling(status)})
+    if response is None or response.status_code != 400:
+        return response
+
+    other = str.upper if task_status_spelling is str.lower else str.lower
+    retried = api_request("GET", "/tasks/", params={**params, "status": other(status)})
+    if retried is not None and retried.status_code == 200:
+        task_status_spelling = other
+        return retried
+    return response
+
+
 def get_queue_depth():
     """Count the consume tasks Paperless has queued or in flight.
 
@@ -1177,7 +1225,7 @@ def get_queue_depth():
     """
     total = 0
     for status in QUEUE_ACTIVE_STATUSES:
-        response = api_request("GET", "/tasks/", params={"status": status})
+        response = request_tasks_in_state(status)
         if response is None:
             return None
         if response.status_code != 200:
@@ -1318,6 +1366,105 @@ def get_task_details(task_id):
         log_message(f"Error getting task details for {task_id}: HTTP {response.status_code}", "WARNING")
     return None
 
+def task_state(task):
+    """A task's state in upper case, whichever spelling the server uses."""
+    return str(task.get("status") or "").upper()
+
+
+def get_submitted_task(task_id):
+    """The consume task behind an upload, or ``None`` if we cannot see it."""
+    if tasks_endpoint_denied is not None:
+        return None
+    response = api_request("GET", "/tasks/", params={"task_id": task_id})
+    if response is None or response.status_code != 200:
+        note_tasks_denied(response)
+        return None
+    data = response_json(response)
+    tasks = data.get("results", []) if isinstance(data, dict) else data or []
+    return next((task for task in tasks if task.get("task_id") == task_id), None)
+
+
+def task_error(task):
+    """Why a task failed: ``result_data`` on current versions, ``result`` before."""
+    result = task.get("result_data")
+    message = result.get("error_message") if isinstance(result, dict) else task.get("result")
+    return str(message or "no reason given")
+
+
+def confirm_submissions(state):
+    """Check that what earlier runs uploaded has become a document.
+
+    Paperless answers an upload before it consumes the file. When the consume
+    task fails afterwards (a restart in between is enough), nothing comes back
+    to us, and a "submitted" entry would hide that file for ever. So every
+    upload is looked up once more by the following run:
+
+      * Paperless holds the bytes, or the task succeeded (a split or modified
+        document has another checksum): done, never asked again;
+      * the task failed: offer the file again, up to MAX_CONSUME_ATTEMPTS;
+      * no verdict (still queued, or the token may not read tasks): keep the
+        entry and ask again next time.
+
+    Only a task that is known to have failed leads to a new upload. A missing
+    document alone does not: somebody may have deleted it on purpose.
+    """
+    submitted = {}
+    for path, entry in state.entries.items():
+        if isinstance(entry, dict) and entry.get("status") == "submitted" and entry.get("checksum"):
+            submitted.setdefault(entry["checksum"], []).append(path)
+
+    confirmed = unknown = 0
+    for checksum, paths in submitted.items():
+        entries = [state.entries[path] for path in paths]
+        try:
+            document = document_by_checksum(checksum)
+        except LookupUnavailable:
+            unknown += 1
+            continue
+
+        task = None
+        if document is None:
+            task_id = next((entry["task_id"] for entry in entries if entry.get("task_id")), None)
+            task = get_submitted_task(task_id) if task_id else None
+
+        outcome = task_state(task) if task else None
+        if document is not None:
+            verdict = {"status": "exists", "verified_by": "api-checksum", "document_id": document.get("id")}
+            confirmed += 1
+        elif outcome == "SUCCESS" or (outcome == "FAILURE" and "it is a duplicate of" in task_error(task).lower()):
+            verdict = {"status": "exists", "verified_by": "task-result"}
+            confirmed += 1
+        elif outcome in ("FAILURE", "REVOKED"):
+            name = os.path.basename(paths[0])
+            attempts = max(entry.get("attempts", 1) for entry in entries)
+            if attempts >= MAX_CONSUME_ATTEMPTS:
+                verdict = {"status": "rejected", "verified_by": "task-result"}
+                log_message(
+                    f"Paperless failed to consume '{name}' {attempts} times; giving up: {task_error(task)}",
+                    "ERROR",
+                )
+            else:
+                verdict = {"status": "failed", "attempts": attempts}
+                log_message(
+                    f"Paperless accepted '{name}' but did not consume it; offering it again: {task_error(task)}",
+                    "WARNING",
+                )
+        else:
+            unknown += 1
+            continue
+
+        for entry in entries:
+            entry.update(verdict)
+        state.dirty += 1
+        state.save()
+
+    if submitted:
+        log_message(
+            f"Checked {len(submitted)} earlier upload(s): {confirmed} confirmed, "
+            f"{len(submitted) - confirmed - unknown} failed, {unknown} without a verdict yet"
+        )
+
+
 def delete_task(task_id):
     """Acknowledge (effectively delete) a specific task by its ID"""
     response = api_request(
@@ -1388,7 +1535,7 @@ def acknowledge_completed_tasks():
 
     completed_task_ids = [
         task.get("id") for task in tasks
-        if task.get("status") in ["SUCCESS", "FAILURE"] and not task.get("acknowledged", False)
+        if task_state(task) in ("SUCCESS", "FAILURE") and not task.get("acknowledged", False)
     ]
 
     if not completed_task_ids:
@@ -1427,7 +1574,7 @@ def wait_for_queue_to_clear():
 
         # Based on the API spec, these are the active statuses that should be waited for
         active_statuses = ["PENDING", "RECEIVED", "STARTED", "RETRY"]
-        active_tasks = [task for task in tasks if task.get("status") in active_statuses]
+        active_tasks = [task for task in tasks if task_state(task) in active_statuses]
 
         log_message(f"📊 Active tasks in queue: {len(active_tasks)}")
 
@@ -1509,6 +1656,7 @@ def select_candidates(all_files, state, counters):
     a 6000-file tree no longer means 6000 API round-trips.
     """
     candidates = []
+    selected_checksums = set()
 
     for file_path, size, mtime in all_files:
         filename = os.path.basename(file_path)
@@ -1551,8 +1699,22 @@ def select_candidates(all_files, state, counters):
                 counters["skipped_state"] += 1
                 continue
 
+            # A second copy in the same run: Paperless would consume both. The
+            # next run finds the first one's checksum in the state file.
+            if checksum in selected_checksums:
+                counters["deferred"] += 1
+                continue
+
         # Only now is it worth asking Paperless.
-        existing = find_existing_document(file_path, checksum)
+        try:
+            existing = find_existing_document(file_path, checksum)
+        except LookupUnavailable as exc:
+            log_message(
+                f"Could not check '{filename}' against Paperless; leaving it for the next run: {exc}",
+                "WARNING",
+            )
+            counters["deferred"] += 1
+            continue
         if existing is not None:
             state.record(
                 file_path, size, mtime, checksum, "exists",
@@ -1564,6 +1726,8 @@ def select_candidates(all_files, state, counters):
             continue
 
         candidates.append((file_path, size, mtime, checksum))
+        if checksum:
+            selected_checksums.add(checksum)
 
     return candidates
 
@@ -1673,6 +1837,8 @@ def main():
         if pruned:
             log_message(f"Pruned {pruned} state entries for files that no longer exist")
 
+        confirm_submissions(state)
+
         candidates = select_candidates(all_files, state, counters)
         log_message(f"Selected {len(candidates)} document(s) for upload this run")
 
@@ -1742,7 +1908,12 @@ def main():
         log_message(f"   Failed uploads: {failed_uploads}", "ERROR")
 
     if counters["deferred"] and not aborted:
-        reason = "queue backpressure" if throttled else f"per-run cap ({MAX_UPLOADS_PER_RUN})"
+        if throttled:
+            reason = "queue backpressure"
+        elif MAX_UPLOADS_PER_RUN and len(candidates) >= MAX_UPLOADS_PER_RUN:
+            reason = f"per-run cap ({MAX_UPLOADS_PER_RUN})"
+        else:
+            reason = "an identical file in this run or an unanswered lookup"
         log_message(f"ℹ️ {counters['deferred']} file(s) deferred by {reason}; the next run continues from here")
 
     if aborted:
